@@ -10,14 +10,18 @@
   - 生成后强制检查：成品里不能再出现任何「几猫」和宣传语。
 
 用法
-  python -I build_mobile.py <原版html> <输出html> [--test]
+  python -I build_mobile.py <原版html> <输出html> [--lamps] [--test]
 
+  --lamps  生成 Lamps 平台包：注入平台桥接脚本（lamps/ 目录，需已就位）、
+           整段移除全屏代码（平台审计禁用全屏 API，横屏由宿主锁定）、
+           输出旁放置 lamps-devtool.html 本地调试页。
   --test   额外注入测试垫片（定时器驱动动画帧、把设备报成触屏、拿掉全屏接口、采集控制台日志），
            只给本机自动化测试用，正式版本不要带。
 """
 import argparse
 import os
 import re
+import shutil
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # -I 模式下不读 PYTHONIOENCODING,自己设
@@ -218,6 +222,70 @@ TEST_SHIM = """<script>
 """
 
 
+# Lamps 平台包的脚本注入（顺序即执行顺序，能力两两成对：先 bridge 后 platform）
+LAMPS_SCRIPTS = [
+    "lamps/status-bar-bridge.js",
+    "lamps/status-bar-platform.js",
+    "lamps/progress-bridge.js",
+    "lamps/progress-platform.js",
+    "lamps/rewarded-video-bridge.js",
+    "lamps/rewarded-video-platform.js",
+    "lamps/leaderboard-bridge.js",
+    "lamps/leaderboard-platform.js",
+]
+
+# Lamps 平台审计禁用全屏 API：适配层里整段移除
+FULLSCREEN_RE = re.compile(r"[ \t]*// \[fullscreen-begin\][\s\S]*?// \[fullscreen-end\]\n?", re.M)
+
+LAMPS_DEVTOOL = """<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lamps Dev Tool</title>
+    <script src="https://l1.hoorahgo.com/lamps/creator/qa/lamps-dev-tool.js"></script>
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #07060a;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <iframe src="./index.html" allow="autoplay; fullscreen; gamepad"></iframe>
+  </body>
+</html>
+"""
+
+
+# Lamps 平台包专属补丁：设置面板的「显示模式/全屏」也要剥掉（审计禁用全屏 API）。
+# 行为等价：整行永久隐藏；M() 变为提示「不支持全屏」的空操作；E 不再读全屏状态。
+LAMPS_PATCHES = [
+    ("Lamps: 移除设置面板的全屏调用",
+     'let x=o(\'[data-row="fs"]\'),y=o("#fs-t"),b=()=>document.fullscreenElement||document.webkitFullscreenElement||null,'
+     'm=document.getElementById("app")||document.documentElement;'
+     'm&&(m.requestFullscreen||m.webkitRequestFullscreen)&&document.fullscreenEnabled!==!1&&document.webkitFullscreenEnabled!==!1||(x.hidden=!0);'
+     'function _(){y.textContent="当前环境不支持全屏"}'
+     'function M(){try{if(b()){(document.exitFullscreen||document.webkitExitFullscreen).call(document);return}'
+     'let U=(m.requestFullscreen||m.webkitRequestFullscreen).call(m);U&&U.catch&&U.catch(_)}catch{_()}}',
+     'let x=o(\'[data-row="fs"]\'),y=o("#fs-t"),m=document.getElementById("app")||document.documentElement;'
+     'x.hidden=!0;function _(){y.textContent="当前环境不支持全屏"}function M(){_()}',
+     1),
+    ("Lamps: 全屏状态监听不再读全屏状态",
+     'let E=()=>{y.textContent=b()?"退出全屏":"进入全屏"};',
+     'let E=()=>{y.textContent="进入全屏"};',
+     1),
+]
+
+
 def read(path):
     with open(path, "r", encoding="utf-8", newline="") as f:
         return f.read()
@@ -266,6 +334,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src")
     ap.add_argument("dst")
+    ap.add_argument("--lamps", action="store_true", help="生成 Lamps 平台包")
     ap.add_argument("--test", action="store_true")
     a = ap.parse_args()
 
@@ -275,6 +344,8 @@ def main():
         raise SystemExit("[build] 原文件里已有 __PT / __PD, 换个名字")
 
     html = apply_patches(html, PATCHES)
+    if a.lamps:
+        html = apply_patches(html, LAMPS_PATCHES)
     html = apply_between(html)
     html = rewrite_viewport_units(html)
 
@@ -297,11 +368,32 @@ def main():
         if bad in css or bad in js:
             raise SystemExit("[build] 附加文件里出现了不该有的字样: %s" % bad)
 
+    if a.lamps:
+        # 平台审计禁用全屏 API：整段移除适配层的全屏逻辑（横屏由宿主锁定）
+        js, n_fs = FULLSCREEN_RE.subn("", js)
+        if n_fs != 2:
+            raise SystemExit("[build] 全屏标记段命中 %d 处(期望 2)" % n_fs)
+        for word in ("requestFullscreen", "webkitRequestFullscreen"):
+            if word in js:
+                raise SystemExit("[build] Lamps 包适配层仍引用 %s" % word)
+        print("  [lamps] 已移除全屏代码 (%d 段)" % n_fs)
+
     i = html.rfind("</body>")
     if i < 0:
         raise SystemExit("[build] 找不到 </body>")
     html = html[:i] + "<style>\n" + css + "</style>\n<script>\n" + js + "</script>\n" + html[i:]
     print("  [add] 手机适配层: 样式 %d 字符, 脚本 %d 字符" % (len(css), len(js)))
+
+    if a.lamps:
+        # 注入平台桥接脚本（在 <head> 最前面，早于游戏脚本执行）
+        tags = "".join('<script src="./%s"></script>\n' % s for s in LAMPS_SCRIPTS)
+        if html.count("<head>") != 1:
+            raise SystemExit("[build] <head> 锚点未命中")
+        html = html.replace("<head>", "<head>\n" + tags, 1)
+        print("  [lamps] 注入平台脚本 %d 个" % len(LAMPS_SCRIPTS))
+        for word in ("requestFullscreen", "webkitRequestFullscreen"):
+            if word in html:
+                raise SystemExit("[build] Lamps 包成品仍引用 %s" % word)
 
     # 成品检查: 不许残留品牌名和宣传语
     for bad in FORBIDDEN:
@@ -321,6 +413,24 @@ def main():
     with open(a.dst, "w", encoding="utf-8", newline="") as f:
         f.write(html)
     print("[build] 写出 %s (%d 字符, %.0f KB)" % (a.dst, len(html), len(html.encode("utf-8")) / 1024))
+
+    if a.lamps:
+        root_dir = os.path.dirname(os.path.abspath(a.dst))
+        lamps_dir = os.path.join(root_dir, "lamps")
+        if os.path.isdir(lamps_dir):
+            shutil.rmtree(lamps_dir)
+        os.makedirs(lamps_dir)
+        repo_lamps = os.path.normpath(os.path.join(HERE, "..", "lamps"))
+        for name in sorted(os.listdir(repo_lamps)):
+            if name.endswith(".js"):
+                shutil.copy2(os.path.join(repo_lamps, name), os.path.join(lamps_dir, name))
+        devtool = os.path.join(root_dir, "lamps-devtool.html")
+        with open(devtool, "w", encoding="utf-8", newline="") as f:
+            f.write(LAMPS_DEVTOOL)
+        total = os.path.getsize(a.dst) + sum(
+            os.path.getsize(os.path.join(lamps_dir, n)) for n in os.listdir(lamps_dir)
+        )
+        print("[lamps] 包目录: %s (index.html + lamps/*.js + lamps-devtool.html, 合计 %.0f KB)" % (root_dir, total / 1024))
 
 
 if __name__ == "__main__":

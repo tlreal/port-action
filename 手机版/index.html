@@ -6238,6 +6238,9 @@ html, body { overscroll-behavior: none; }
  *  3. 设置面板加一行「帧率上限」
  *  4. 浏览器手势：双指缩放、长按菜单、回弹滚动
  *
+ *  5. Lamps 平台接线：状态栏安全区、设置云存档、结算击毁榜、死亡页「看视频复活」
+ *     （浏览器里没有平台对象时整段空转；全屏代码在 Lamps 包构建时移除，由宿主锁横屏）
+ *
  * 「蹲下」按键本身（键位、开关逻辑）在 build_mobile.py 里直接补进了游戏的触屏代码。
  * =========================================================================== */
 (() => {
@@ -6327,6 +6330,7 @@ html, body { overscroll-behavior: none; }
     const h = physH();
     const want = touchLike && h > w; // 触屏设备且手机竖着 → 转成横屏
     if (want === rotated && w === lastW && h === lastH) return false;
+    const was = rotated;
     rotated = want;
     lastW = w;
     lastH = h;
@@ -6334,7 +6338,11 @@ html, body { overscroll-behavior: none; }
     const props = ["--u-vw", "--u-vh", "--sat", "--sab", "--sal", "--sar", "--gl", "--gr"];
     if (!rotated) {
       app.style.cssText = "";
-      for (const k of props) root.style.removeProperty(k);
+      // 只有刚从转屏状态退出才清自定义属性；平时不动 --sat（Lamps 平台会写入状态栏高度）
+      if (was) {
+        for (const k of props) root.style.removeProperty(k);
+        if (window.LampsGame && window.LampsGame.applyStatusBarSafeTop) window.LampsGame.applyStatusBarSafeTop();
+      }
       return true;
     }
     app.style.cssText = `left:0;top:0;right:auto;bottom:auto;width:${h}px;height:${w}px;transform:translateX(${w}px) rotate(90deg)`;
@@ -6378,6 +6386,8 @@ html, body { overscroll-behavior: none; }
   window.addEventListener("orientationchange", () => setTimeout(onResize, 60));
   if (window.visualViewport) window.visualViewport.addEventListener("resize", onResize);
 
+  // [fullscreen-begin] 浏览器版：点「开始 / 继续 / 重试」时全屏锁定横屏。
+  // Lamps 包由宿主锁定横屏（平台审计禁用全屏 API），构建时整段移除。
   // 必须在用户点按的同一个事件里调用，浏览器才允许全屏
   function tryImmersive() {
     const req = root.requestFullscreen || root.webkitRequestFullscreen;
@@ -6404,6 +6414,7 @@ html, body { overscroll-behavior: none; }
     },
     true,
   );
+  // [fullscreen-end]
 
   window.addEventListener(
     "touchstart",
@@ -6418,11 +6429,13 @@ html, body { overscroll-behavior: none; }
     { passive: true, capture: true },
   );
 
+  // [fullscreen-begin]
   // 安卓按返回键会先退出全屏：这时把对局暂停，避免在小窗口里继续挨打
   document.addEventListener("fullscreenchange", () => {
     if (document.fullscreenElement) return;
     if (touchMode && G.game && G.game.state === "playing") G.game.pause();
   });
+  // [fullscreen-end]
 
   /* ---------- 3. 设置面板：帧率上限 ---------- */
   function whenSettingsPane(cb) {
@@ -6478,6 +6491,167 @@ html, body { overscroll-behavior: none; }
   document.addEventListener("contextmenu", (e) => {
     if (touchMode) e.preventDefault();
   });
+
+  /* ---------- 5. Lamps 平台接线（浏览器里没有平台对象，整段空转） ----------
+   * 按平台各能力 skill 接入：只调 window.LampsPlatform / window.LampsGame，
+   * 发奖只认 res.ok === true，失败展示 res.message，不做自动重试。 */
+  const LampsPlatform = window.LampsPlatform || null;
+  const LampsGameApi = window.LampsGame || null;
+
+  if (LampsPlatform || LampsGameApi) {
+    // 状态栏：平台脚本加载时已自动写入 --sat；转屏结束后恢复平台值的逻辑在 syncViewport 里
+
+    // —— 云存档：只镜像「设置」（本作一局约五分钟、无检查点，没有中途进度要恢复）——
+    const KEY_GAME_SET = "saltline.settings.v1"; // 游戏自身的设置键（本机缓存，游戏直接读它）
+    function snapshot() {
+      let s = {};
+      try { s = JSON.parse(store.get(KEY_GAME_SET) || "{}"); } catch { s = {}; }
+      return {
+        settings: {
+          quality: typeof s.quality === "string" ? s.quality : undefined,
+          sens: typeof s.sens === "number" ? s.sens : undefined,
+          invertY: !!s.invertY,
+          volume: typeof s.volume === "number" ? s.volume : undefined,
+          fov: typeof s.fov === "number" ? s.fov : undefined,
+        },
+        fps,
+      };
+    }
+    function saveProgress() {
+      if (!LampsPlatform || !LampsPlatform.saveGameProgress) return;
+      LampsPlatform.saveGameProgress(snapshot()).then((res) => {
+        if (!res || res.ok !== true) console.warn("[lamps] saveGameProgress 失败:", res && res.message);
+      });
+    }
+    // 恢复：云端设置合并回本机缓存（游戏启动时会读），再把能立即生效的项直接应用
+    if (LampsPlatform.getGameProgress) {
+      LampsPlatform.getGameProgress().then((res) => {
+        if (!res || res.ok !== true) return; // 读取失败：继续用本机设置，不拦启动（无进度可恢复）
+        const payload = res.data && res.data.record && res.data.record.gamePayload;
+        if (!payload || typeof payload !== "object") return;
+        let cur = {};
+        try { cur = JSON.parse(store.get(KEY_GAME_SET) || "{}"); } catch { cur = {}; }
+        const inc = payload.settings || {};
+        if (typeof inc.quality === "string") cur.quality = inc.quality;
+        if (typeof inc.sens === "number") cur.sens = inc.sens;
+        if (typeof inc.invertY === "boolean") cur.invertY = inc.invertY;
+        if (typeof inc.volume === "number") cur.volume = inc.volume;
+        if (typeof inc.fov === "number") cur.fov = inc.fov;
+        store.set(KEY_GAME_SET, JSON.stringify(cur));
+        if (payload.fps === 30 || payload.fps === 60) setFps(payload.fps);
+        try {
+          if (G.input) {
+            if (typeof cur.sens === "number") G.input.sensitivity = cur.sens;
+            G.input.invertY = !!cur.invertY;
+          }
+          if (G.audio && G.audio.setVolume && typeof cur.volume === "number") G.audio.setVolume(cur.volume);
+          if (G.player && G.player.setFov && typeof cur.fov === "number") G.player.setFov(cur.fov);
+        } catch {}
+      });
+    }
+    // 保存时机：关设置面板（确认设置）、切帧率上限
+    document.addEventListener(
+      "click",
+      (e) => {
+        const b = e.target && e.target.closest && e.target.closest('button[data-act="close-panel"], button[data-fps]');
+        if (b) saveProgress();
+      },
+      true,
+    );
+
+    // —— 激励视频：死亡页「看视频原地复活」，每次任务限一次 ——
+    let reviveUsed = false;
+    if (G.events && G.events.on) G.events.on("game:state", (e) => {
+      if (!e) return;
+      if (e.state === "intro") reviveUsed = false;
+      if (e.state === "dead") ensureReviveButton();
+    });
+    function ensureReviveButton() {
+      if (!LampsGameApi || !LampsGameApi.showRewardedVideo) return;
+      const actions = document.querySelector('.m-screen[data-s="dead"] .m-actions');
+      if (!actions) return;
+      let b = actions.querySelector('[data-act="ad-revive"]');
+      if (!b) {
+        b = document.createElement("button");
+        b.className = "btn primary";
+        b.dataset.act = "ad-revive";
+        actions.insertBefore(b, actions.firstChild);
+      }
+      // 每次死亡都把按钮复位（复活成功后它停留在「正在拉起视频…」的禁用态）
+      b.disabled = false;
+      b.textContent = "看视频 · 原地复活";
+    }
+    function reviveNow() {
+      const p = G.player;
+      if (!p) return;
+      p.alive = true;
+      p.health = p.maxHealth;
+      p.invulnerable = true;
+      setTimeout(() => { try { p.invulnerable = false; } catch {} }, 2500);
+      if (G.game.menus && G.game.menus.show) G.game.menus.show("none");
+      if (G.input && G.input.setGameplay) G.input.setGameplay(true);
+      if (G.hud && G.hud.show) G.hud.show(true);
+      if (G.render && G.render.post) G.render.post.fade = 0;
+      if (G.audio && G.audio.setPaused) G.audio.setPaused(false);
+      const prev = G.game.state;
+      G.game.state = "playing";
+      if (G.events && G.events.emit) G.events.emit("game:state", { state: "playing", prev });
+      if (G.hud && G.hud.message) G.hud.message("已复活 · 短暂无敌", 2.5);
+    }
+    document.addEventListener(
+      "click",
+      (e) => {
+        const b = e.target && e.target.closest && e.target.closest('button[data-act="ad-revive"]');
+        if (!b || reviveUsed || !LampsGameApi) return;
+        reviveUsed = true;
+        b.disabled = true;
+        b.textContent = "正在拉起视频…";
+        LampsGameApi.showRewardedVideo({ source: "revive" }).then((res) => {
+          if (res && res.ok === true) {
+            reviveNow();
+            return;
+          }
+          reviveUsed = false;
+          b.disabled = false;
+          b.textContent = "看视频 · 原地复活";
+          if (G.hud && G.hud.message) G.hud.message((res && res.message) || "观看视频失败，请重试", 3);
+        });
+      },
+      true,
+    );
+
+    // —— 排行榜：任务完成时提交击毁数（整数，高分为佳），结算页显示本人最佳 ——
+    let lbDone = false;
+    function ensureBestRow() {
+      const dl = document.querySelector('.m-screen[data-s="complete"] .m-stats');
+      if (!dl || dl.querySelector('[data-f="lb-best"]')) return;
+      const div = document.createElement("div");
+      div.innerHTML = "<dt>击毁榜最佳</dt><dd data-f=\"lb-best\">—</dd>";
+      dl.appendChild(div);
+    }
+    if (G.events && G.events.on) G.events.on("game:state", (e) => {
+      if (!e || e.state !== "complete" || lbDone) return;
+      lbDone = true;
+      if (!LampsPlatform) return;
+      ensureBestRow();
+      const kills = (G.combat && G.combat.stats && G.combat.stats.kills) || 0;
+      if (LampsPlatform.submitLeaderboardScore) {
+        LampsPlatform.submitLeaderboardScore(kills | 0, undefined, {
+          time: Math.round((G.game.run && G.game.run.time || 0) * 10) / 10,
+        }).then((res) => {
+          if (!res || res.ok !== true) console.warn("[lamps] submitLeaderboardScore 失败:", res && res.message);
+        });
+      }
+      if (LampsPlatform.getMyLeaderboardRecord) {
+        LampsPlatform.getMyLeaderboardRecord().then((res) => {
+          const el = document.querySelector('[data-f="lb-best"]');
+          if (!el) return;
+          const r = res && res.ok === true && res.data && res.data.record;
+          el.textContent = r ? "第" + r.rank + "名 · " + r.score + " 击毁" : "暂无上榜";
+        });
+      }
+    });
+  }
 })();
 </script>
 </body>

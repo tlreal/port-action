@@ -4,6 +4,6 @@ orig/
 work/
 # ZCode Sites 部署目录
 .zcode-site/
-# Lamps 平台认证凭据，绝不入库
-.lamps/
+# Lamps 平台认证 Key，绝不入库（work-session-id 按平台要求保留在仓库里）
+.lamps/auth-key
 __pycache__/
