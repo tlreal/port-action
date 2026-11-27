@@ -6314,11 +6314,18 @@ html, body { overscroll-behavior: none; }
   let touchMode = false; // 已经收到过触摸事件
   if (touchLike) root.classList.add("m-touch");
 
-  // 物理视口 = 浏览器窗口的真实尺寸（先留住原始读法，下面会改写 innerWidth / innerHeight）
+  // 物理视口 = 浏览器窗口的真实尺寸（先留住原始读法，下面会改写 innerWidth / innerHeight）。
+  // 每级都兜底且钳到 ≥1：visualViewport 在某些时刻会报 0，直接用会让游戏把画布量成 2×2（黑屏）
   const descW = Object.getOwnPropertyDescriptor(window, "innerWidth");
   const descH = Object.getOwnPropertyDescriptor(window, "innerHeight");
-  const physW = () => (window.visualViewport ? Math.round(window.visualViewport.width) : descW && descW.get ? descW.get.call(window) : root.clientWidth) || 1;
-  const physH = () => (window.visualViewport ? Math.round(window.visualViewport.height) : descH && descH.get ? descH.get.call(window) : root.clientHeight) || 1;
+  const physW = () => Math.max(1, Math.round(
+    (window.visualViewport && window.visualViewport.width) ||
+    (descW && descW.get ? descW.get.call(window) : 0) ||
+    root.clientWidth || 1));
+  const physH = () => Math.max(1, Math.round(
+    (window.visualViewport && window.visualViewport.height) ||
+    (descH && descH.get ? descH.get.call(window) : 0) ||
+    root.clientHeight || 1));
 
   let rotated = false; // 是否正把游戏转了 90°
   let lastW = 0;
@@ -6401,13 +6408,23 @@ html, body { overscroll-behavior: none; }
     () => {
       touchMode = true;
       root.classList.add("m-touch");
-      if (!touchLike && isTouchLike()) {
+      // 手指真的碰了屏幕 = 触屏设备，无条件采信（不少手机浏览器的
+      // matchMedia(pointer:coarse) 会误报 false，导致竖屏旋转回退永不启用）
+      if (!touchLike) {
         touchLike = true;
         onResize();
       }
     },
     { passive: true, capture: true },
   );
+
+  // 页面从后台切回时重测一次尺寸（微信/浏览器后台会挂起定时器，恢复后视口可能已变）
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) {
+      onResize();
+      setTimeout(onResize, 300);
+    }
+  });
 
 
   /* ---------- 3. 设置面板：帧率上限 ---------- */
