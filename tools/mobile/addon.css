@@ -1,0 +1,29 @@
+/* ===== 手机适配层附加样式（接在原样式之后） ===== */
+
+/* 浏览器手势：禁掉回弹滚动、长按菜单、双击放大（画布和触屏按键原本就是 touch-action: none） */
+html, body { overscroll-behavior: none; }
+#app { touch-action: manipulation; -webkit-touch-callout: none; transform-origin: 0 0; }
+
+/* 原样式里的 vw / vh 已统一换成 --u-vw / --u-vh：平时就是 1vw / 1vh；
+   画面被转成横屏时（html.m-rot），适配层会把它们设成「横屏尺寸」的 1% */
+:root { --u-vw: 1vw; --u-vh: 1vh; }
+
+/* 首页只有三个按钮，排成一行（原样式在窄屏下会把主按钮撑满一整行） */
+.m-title .m-actions .btn.primary { flex: 0 0 auto; }
+
+/* 触屏设备：操作说明只留触屏部分 */
+.m-touch .m-kb { display: none; }
+
+/* 转屏状态下逻辑高度 = 手机竖持时的宽度，属于「矮屏」；
+   原样式的矮屏规则是按物理高度写的媒体查询，这时匹配不上，在这里补一份 */
+.m-rot .btn.primary { min-height: 44px; }
+.m-rot .btn { min-height: 40px; }
+.m-rot .m-card { padding: 16px 20px 16px; }
+.m-rot .m-h { font-size: clamp(30px, calc(var(--u-vh) * 11), 62px) !important; margin: 6px 0 8px !important; }
+.m-rot .m-actions.col { margin-top: 12px; gap: 6px; }
+.m-rot .m-stats > div { padding: 6px 0 5px; }
+.m-rot .m-rating b { font-size: 34px; }
+.m-rot .h-prompt { top: 64%; }
+
+/* 触屏「蹲下」键：点一下切换蹲/站。位置在「瞄准」左边，不挡摇杆区 */
+.t-crouch { width: 54px; height: 54px; right: calc(186px + var(--sar)); bottom: calc(28px + var(--sab)); }

@@ -1,0 +1,9 @@
+# 原版游戏（含原项目品牌字样，自备文件，不入库）
+orig/
+# 本机构建与分析的临时产物
+work/
+# ZCode Sites 部署目录
+.zcode-site/
+# Lamps 平台认证凭据，绝不入库
+.lamps/
+__pycache__/
